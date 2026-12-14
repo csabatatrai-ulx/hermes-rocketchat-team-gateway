@@ -505,5 +505,97 @@ class TestTriggerFiles(_Base):
         self.assertEqual(event.media_urls, ["/cache/img_1.png"])
 
 
+class TestQuotedMessage(_Base):
+    """A Rocket.Chat quote: the trigger's text has only the link, the quoted text reaches Hermes as the reply context."""
+
+    LINK = "https://chat.example.com/channel/general?msg=q1"
+    QUOTE = {
+        "message_link": LINK,
+        "author_name": "bob",
+        "ts": "2026-10-06T09:57:00.000Z",
+        "text": "Deploy failed: migration 42 timed out",
+    }
+
+    def quoting_payload(self, **overrides):
+        body = dict(text=f"[ ]({self.LINK}) @{BOT} Please explain more", attachments=[self.QUOTE])
+        body.update(overrides)
+        return _payload(**body)
+
+    def test_the_quoted_text_reaches_the_event_as_the_reply_context(self):
+        instance = self.instance(_FakeRest(room=list(WINDOW)))
+        self.run_turn(instance, self.quoting_payload())
+        event = instance.handle_message.await_args.args[0]
+        self.assertEqual(event.reply_to_message_id, "q1")
+        self.assertEqual(event.reply_to_text, "[2026-10-06 11:57 +02:00] bob: Deploy failed: migration 42 timed out")
+        self.assertEqual(event.reply_to_author_name, "bob")
+        self.assertFalse(event.reply_to_is_own_message)
+        # Nothing is stripped from the request itself.
+        self.assertEqual(event.text, f"[ ]({self.LINK})  Please explain more")
+
+    def test_hermes_core_puts_the_quote_in_front_of_the_request(self):
+        from gateway.run_inbound import GatewayInboundMixin
+
+        instance = self.instance(_FakeRest(room=list(WINDOW)))
+        self.run_turn(instance, self.quoting_payload())
+        event = instance.handle_message.await_args.args[0]
+        prompt = GatewayInboundMixin._prepend_inbound_reply_context(event, event.source, event.text)
+        self.assertTrue(prompt.startswith(
+            '[Replying to: "[2026-10-06 11:57 +02:00] bob: Deploy failed: migration 42 timed out"]\n\n'
+        ), prompt)
+
+    def test_a_quote_of_the_bots_own_answer_is_marked_as_such(self):
+        own = dict(self.QUOTE, author_name=BOT.lower())
+        instance = self.instance(_FakeRest(room=list(WINDOW)))
+        self.run_turn(instance, self.quoting_payload(attachments=[own]))
+        self.assertTrue(instance.handle_message.await_args.args[0].reply_to_is_own_message)
+
+    def test_context_references_in_a_quote_stay_inert(self):
+        quote = dict(self.QUOTE, text="see @file:/etc/hosts")
+        instance = self.instance(_FakeRest(room=list(WINDOW)))
+        self.run_turn(instance, self.quoting_payload(attachments=[quote]))
+        self.assertNotIn("@file:", instance.handle_message.await_args.args[0].reply_to_text)
+
+    def test_without_a_quote_there_is_no_reply_context(self):
+        instance = self.instance(_FakeRest(room=list(WINDOW)))
+        self.run_turn(instance, _payload(attachments=[]))
+        event = instance.handle_message.await_args.args[0]
+        self.assertIsNone(event.reply_to_message_id)
+        self.assertIsNone(event.reply_to_text)
+        self.assertFalse(event.reply_to_is_own_message)
+
+    def test_webhook_mode_reads_the_quote_from_the_message(self):
+        from config import load_config
+
+        self.cfg = load_config({}, {
+            "ROCKETCHAT_TEAM_INBOUND_DEDUP_RETENTION_HOURS": "1000000",
+            "ROCKETCHAT_TEAM_TIMEZONE": TEST_TIMEZONE,
+            "ROCKETCHAT_TEAM_TRANSPORT": "webhook",
+            "ROCKETCHAT_TEAM_WEBHOOK_SECRET": "",
+        })
+        rest = _FakeRest(room=list(WINDOW), root={"_id": "m1", "attachments": [self.QUOTE]})
+        instance = self.instance(rest)
+        # The Outgoing Webhook body carries no attachments (and no ``files``).
+        self.run_turn(instance, _payload(text=f"[ ]({self.LINK}) @{BOT} Please explain more"))
+        rest.get_message.assert_any_await("m1")
+        self.assertEqual(instance.handle_message.await_args.args[0].reply_to_message_id, "q1")
+
+    def test_a_failed_lookup_still_runs_the_turn(self):
+        from config import load_config
+
+        self.cfg = load_config({}, {
+            "ROCKETCHAT_TEAM_INBOUND_DEDUP_RETENTION_HOURS": "1000000",
+            "ROCKETCHAT_TEAM_TIMEZONE": TEST_TIMEZONE,
+            "ROCKETCHAT_TEAM_TRANSPORT": "webhook",
+            "ROCKETCHAT_TEAM_WEBHOOK_SECRET": "",
+        })
+        rest = _FakeRest(room=list(WINDOW))
+        rest.get_message = AsyncMock(side_effect=[None, RuntimeError("timeout")])
+        instance = self.instance(rest)
+        self.run_turn(instance, _payload(text=f"[ ]({self.LINK}) @{BOT} Please explain more"))
+        event = instance.handle_message.await_args.args[0]
+        self.assertIsNone(event.reply_to_text)
+        self.assertTrue(event.text.endswith("Please explain more"))
+
+
 if __name__ == "__main__":
     unittest.main()

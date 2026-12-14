@@ -223,6 +223,19 @@ class TestDdpMessageToWebhookPayload(unittest.TestCase):
             json.loads(ddp.ddp_message_to_webhook_payload(post, webhook_secret=""))["message_type"], ""
         )
 
+    def test_quote_attachments_are_carried_and_other_attachments_are_not(self):
+        # A quoting message's text is only the link; the quoted text is in its attachments.
+        quote = {"message_link": "https://chat.example.com/channel/general?msg=q1",
+                 "author_name": "bob", "text": "the quoted text"}
+        file_card = {"type": "file", "title": "a.png", "title_link": "/file-upload/f1/a.png"}
+        post = {"_id": "m", "rid": "r", "msg": "[ ](https://chat.example.com/channel/general?msg=q1) why?",
+                "u": {}, "attachments": [quote, file_card]}
+        decoded = json.loads(ddp.ddp_message_to_webhook_payload(post, webhook_secret=""))
+        self.assertEqual(decoded["attachments"], [quote])
+        # Always present, so webhook-mode lookups are never needed on the DDP path.
+        post.pop("attachments")
+        self.assertEqual(json.loads(ddp.ddp_message_to_webhook_payload(post, webhook_secret=""))["attachments"], [])
+
     def test_missing_channel_name_falls_back_to_room_id(self):
         post = {"_id": "m", "rid": "roomX", "msg": "hi", "u": {}}
         decoded = json.loads(

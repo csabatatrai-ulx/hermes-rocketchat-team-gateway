@@ -15,6 +15,8 @@ from history import (  # noqa: E402
     DEFAULT_HISTORY_TOKEN_BUDGET,
     HISTORY_LIMIT_MAX,
     NEW_MESSAGE_MARKER,
+    QUOTE_MAX_DEPTH,
+    QUOTE_SHORTENED_MARKER,
     build_channel_context,
     estimate_tokens,
     format_message_date,
@@ -25,6 +27,8 @@ from history import (  # noqa: E402
     is_system_message,
     messages_before,
     pin_thread_root,
+    quoted_message_id,
+    quoted_messages,
     render_context_line,
     room_id_line,
     select_context_window,
@@ -377,6 +381,87 @@ class TestHelpers(unittest.TestCase):
         self.assertFalse(should_augment_with_context("  /reset"))
         self.assertTrue(should_augment_with_context("what's the status?"))
         self.assertTrue(should_augment_with_context(""))
+
+
+def quote(msg_id, *, author="alice", text="the quoted text", ts="2026-10-06T09:00:00.000Z", attachments=None):
+    """A quote attachment the way Rocket.Chat builds it from a message link."""
+    att = {
+        "message_link": f"https://chat.example.com/channel/general?msg={msg_id}",
+        "author_name": author,
+        "author_icon": f"/avatar/{author}",
+        "ts": ts,
+        "text": text,
+    }
+    if attachments is not None:
+        att["attachments"] = attachments
+    return att
+
+
+class TestQuotedMessages(unittest.TestCase):
+    """A quoting message's text is only the link; the quoted text is in its attachments."""
+
+    def test_a_quote_becomes_the_reply_context_with_author_and_date(self):
+        result = quoted_messages([quote("q1", text="Disk usage at 91%\non db-1")], tz=BERLIN)
+        self.assertEqual(result.message_id, "q1")
+        self.assertEqual(result.author_name, "alice")
+        self.assertEqual(result.text, "[2026-10-06 11:00 +02:00] alice: Disk usage at 91%\n    on db-1")
+
+    def test_the_ddp_date_shape_is_read_too(self):
+        result = quoted_messages([quote("q1", ts={"$date": 1791277200000})], tz=BERLIN)
+        self.assertTrue(result.text.startswith("[2026-10-06 11:00 +02:00] alice: "))
+
+    def test_without_a_date_the_line_has_none(self):
+        result = quoted_messages([quote("q1", ts=None)], tz=BERLIN)
+        self.assertEqual(result.text, "alice: the quoted text")
+
+    def test_a_quote_of_a_quote_is_flattened_oldest_first(self):
+        inner = quote("q0", author="bob", text="Is the backup done?", ts="2026-10-06T08:50:00.000Z")
+        outer = quote("q1", text="Yes, at 08:40.", attachments=[inner])
+        result = quoted_messages([outer], tz=BERLIN)
+        self.assertEqual(result.message_id, "q1")
+        self.assertEqual(result.text, (
+            "[2026-10-06 10:50 +02:00] bob: Is the backup done?\n"
+            "[2026-10-06 11:00 +02:00] alice: Yes, at 08:40."
+        ))
+
+    def test_the_quoted_messages_own_card_is_part_of_its_text(self):
+        # A bot's alert keeps its content in an attachment: the quote has no text of its own.
+        card = {"title": "Disk alert", "text": "db-1 at 91%", "color": "danger"}
+        result = quoted_messages([quote("q1", author="monitor", text="", attachments=[card])], tz=BERLIN)
+        self.assertEqual(result.text, "[2026-10-06 11:00 +02:00] monitor: Disk alert\n    db-1 at 91%")
+
+    def test_several_quotes_are_all_kept_in_order(self):
+        result = quoted_messages([quote("q1", text="first"), quote("q2", author="bob", text="second")], tz=BERLIN)
+        self.assertEqual(result.message_id, "q1")
+        self.assertEqual(result.text.splitlines(), [
+            "[2026-10-06 11:00 +02:00] alice: first",
+            "[2026-10-06 11:00 +02:00] bob: second",
+        ])
+
+    def test_files_and_empty_quotes_give_no_reply_context(self):
+        file_card = {"type": "file", "title": "report.pdf", "title_link": "/file-upload/f1/report.pdf"}
+        self.assertIsNone(quoted_messages([file_card], tz=BERLIN))
+        self.assertIsNone(quoted_messages([quote("q1", text="")], tz=BERLIN))
+        self.assertIsNone(quoted_messages(None))
+        self.assertIsNone(quoted_messages([]))
+
+    def test_a_long_quote_is_shortened_with_a_marker(self):
+        result = quoted_messages([quote("q1", text="x" * 500)], tz=BERLIN, max_chars=100)
+        self.assertEqual(len(result.text), 100 + 1 + len(QUOTE_SHORTENED_MARKER))
+        self.assertTrue(result.text.endswith(" " + QUOTE_SHORTENED_MARKER))
+
+    def test_nesting_is_followed_to_a_bounded_depth(self):
+        att = quote("q0", text="level 0")
+        for level in range(1, QUOTE_MAX_DEPTH + 3):
+            att = quote(f"q{level}", text=f"level {level}", attachments=[att])
+        result = quoted_messages([att], tz=BERLIN)
+        self.assertEqual(len(result.text.splitlines()), QUOTE_MAX_DEPTH)
+
+    def test_message_id_comes_from_the_link(self):
+        self.assertEqual(quoted_message_id("https://chat.example.com/direct/r1?msg=abc"), "abc")
+        self.assertEqual(quoted_message_id("https://chat.example.com/group/team?foo=1&msg=x_y-z"), "x_y-z")
+        self.assertEqual(quoted_message_id("https://chat.example.com/channel/general"), "")
+        self.assertEqual(quoted_message_id(None), "")
 
 
 if __name__ == "__main__":

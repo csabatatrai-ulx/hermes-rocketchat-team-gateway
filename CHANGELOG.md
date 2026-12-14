@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Quoted messages reach Hermes. When someone quotes an earlier message and asks about it, the quoted text (with its author and time) now goes to Hermes as the reply context, the same field other Hermes adapters use for a reply. Before, Hermes saw only the quote's link. Quotes of quotes and a bot card's text are included, capped at 8000 characters
+
 ## 2.0.0
 
 Breaking: the plugin now has its own platform id and settings, so it no longer clashes with the `rocketchat-platform` catalog plugin, which registers `rocketchat` and reads `ROCKETCHAT_*`. Requested in the catalog review.

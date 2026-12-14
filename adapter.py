@@ -1133,7 +1133,8 @@ _RELIED_BASE_MEMBERS = (
 )
 _RELIED_EVENT_FIELDS = (
     "channel_context", "media_text_inlined", "media_types", "media_urls", "message_id",
-    "message_type", "raw_message", "source", "text",
+    "message_type", "raw_message", "reply_to_author_name", "reply_to_is_own_message",
+    "reply_to_message_id", "reply_to_text", "source", "text",
 )
 
 

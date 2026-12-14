@@ -49,6 +49,7 @@ from .history import (
     find_context_boundary,
     messages_before,
     pin_thread_root,
+    quoted_messages,
     select_context_window,
     should_augment_with_context,
     trim_messages_to_token_budget,
@@ -570,6 +571,21 @@ class WebhookInboundMixin:
         )
         return media
 
+    async def _quoted_message(self, decision: InboundDecision):
+        """The messages the trigger quotes, as Hermes's reply context (history.quoted_messages), or ``None``.
+
+        The DDP path's payload carries the quote attachments (``attachments`` key, even with an empty list); the Outgoing
+        Webhook sends none, so in webhook mode a trigger with a message link (``?msg=``) is read with ``chat.getMessage``.
+        """
+        payload = decision.payload or {}
+        if "attachments" in payload:
+            attachments = payload.get("attachments") or []
+        elif self._cfg.transport == "webhook" and decision.message_id and "?msg=" in (decision.text or ""):
+            attachments = (await self._rest.get_message(decision.message_id) or {}).get("attachments") or []
+        else:
+            attachments = []
+        return quoted_messages(attachments, tz=self._cfg.timezone)
+
     async def _augment_and_handle(self, decision: InboundDecision) -> None:
         """Fetch the room context, build the turn, run the agent.
 
@@ -668,9 +684,18 @@ class WebhookInboundMixin:
             )
 
             media = await self._download_trigger_files(decision)
+            # A quoted message (Rocket.Chat puts its text in the attachments, the trigger's text has
+            # only the link): Hermes core's reply context, framed as ``[Replying to: "..."]``.
+            try:
+                quote = await self._quoted_message(decision)
+            except Exception as exc:  # noqa: BLE001 - like the room context, a nice-to-have
+                quote = None
+                logger.warning(
+                    "Rocket.Chat: quoted message lookup failed for room %s: %s", decision.channel_id, exc,
+                )
             # Core expands @file:/@url:/... references in all of this before the model runs
             # (context_refs.py): the asker's own text only when the operator allows it, the room
-            # context and inserted documents never.
+            # context, a quoted message and inserted documents never.
             event_text = text if cfg.allow_context_references else neutralize_context_references(text)
             channel_context = neutralize_context_references(channel_context)
             if media.injected_text:
@@ -688,6 +713,12 @@ class WebhookInboundMixin:
                 media_types=media.media_types,
                 media_text_inlined=media.text_inlined,
                 channel_context=channel_context or None,
+                reply_to_message_id=quote.message_id if quote else None,
+                reply_to_text=neutralize_context_references(quote.text) if quote else None,
+                reply_to_author_name=(quote.author_name or None) if quote else None,
+                reply_to_is_own_message=bool(
+                    quote and quote.author_name and quote.author_name.lower() == str(self._bot_username or "").lower()
+                ),
             )
             # Second layer behind the guard: whatever Hermes itself would parse as a command that is not
             # allowed stays conversational (builtin_commands.py).

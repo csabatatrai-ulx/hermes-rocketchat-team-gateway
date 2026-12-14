@@ -44,6 +44,21 @@ The block travels in `MessageEvent.channel_context`, so `text` stays the bare tr
 
 Nothing is cached. The window is read from Rocket.Chat per mention, so it is correct after a restart. If the read fails, the turn runs without a block and logs one warning.
 
+## Quoted messages
+
+When someone quotes a message (Rocket.Chat's "Quote", or a pasted message link) and asks about it, the trigger's text holds only the link. Rocket.Chat sends the quoted text in the message's attachments, and the adapter hands it to Hermes as the reply context (`MessageEvent.reply_to_text`), the same field the Telegram, Discord and Slack adapters fill for a reply. Hermes puts it in front of the request:
+
+```text
+[Replying to: "[2026-10-06 11:57 +02:00] bob: Deploy failed: migration 42 timed out"]
+
+Please explain more
+```
+
+- Each quoted message is one `[date] author: text` line, like in the room context. A quote of a quote follows, oldest first, and a bot card's title and text count as the message's text.
+- Several quotes in one message are all kept. A quote of the bot's own answer reads `[Replying to your previous message: ...]`.
+- The reply context is capped at 8000 characters.
+- In webhook mode the adapter reads the message with `chat.getMessage` when its text has a message link, since the Outgoing Webhook body carries no attachments.
+
 ## Replies
 
 A thread mention is answered in that thread, including core's error and restart notices. In a room the first answer message quotes the question and mentions the asker. Progress bubbles and further chunks of a long answer do not.

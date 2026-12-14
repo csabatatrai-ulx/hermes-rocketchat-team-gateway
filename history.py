@@ -19,13 +19,20 @@
 * **Delivery**: the block travels with the room_id line in ``MessageEvent.channel_context``,
   not in the text. Hermes core appends it AFTER the sender prefix and command recognition,
   with a ``[New message]`` marker, so a forwarded ``/new`` still runs as a command.
+* **Quoted messages**: a Rocket.Chat quote ("Quote" / "Copy link" pasted into the composer)
+  leaves only a link in the trigger's text (``[ ](https://chat.example.com/channel/general?msg=<id>)``);
+  the quoted text arrives in the message's ``attachments``. :func:`quoted_messages` turns it into
+  Hermes core's reply context (``MessageEvent.reply_to_text``), the same field the Telegram,
+  Discord and Slack adapters fill for a reply, so core frames it as ``[Replying to: "..."]``.
 """
 
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from datetime import datetime, timezone, tzinfo
 from typing import Any, Callable, Dict, List, Optional
+from urllib.parse import parse_qs, urlsplit
 
 try:  # as part of the plugin package (the normal runtime path)
     from .inbound import rc_timestamp_seconds
@@ -405,3 +412,84 @@ def should_augment_with_context(text: str) -> bool:
     message is a poor candidate for context anyway, and this also saves the fetch.
     """
     return not str(text or "").lstrip().startswith("/")
+
+
+# A quoted message's reply context is cut after this many characters (about 4000 tokens by
+# :func:`estimate_tokens`): enough for a long alert or a code snippet, bounded for an
+# integration's oversized attachment. Quotes of quotes are followed this many levels deep.
+QUOTE_MAX_CHARS = 8000
+QUOTE_MAX_DEPTH = 5
+QUOTE_SHORTENED_MARKER = "[quote shortened]"
+
+
+@dataclass(frozen=True)
+class QuotedMessage:
+    """The reply context of a quoting message (``MessageEvent.reply_to_*``)."""
+
+    message_id: str  # the (first) quoted message's id, from its ``message_link``
+    author_name: str
+    text: str  # every quoted message, ``[date] author: text`` per message
+
+
+def quoted_message_id(message_link: Any) -> str:
+    """The ``msg`` query parameter of a Rocket.Chat message link, or ``""``."""
+    try:
+        query = urlsplit(str(message_link or "")).query
+    except ValueError:
+        return ""
+    return (parse_qs(query).get("msg") or [""])[0]
+
+
+def is_quote_attachment(att: Any) -> bool:
+    """A quote: an attachment Rocket.Chat built from a message link (it has ``message_link``)."""
+    return isinstance(att, dict) and bool(att.get("message_link"))
+
+
+def _quote_lines(att: Dict[str, Any], tz: Optional[tzinfo], depth: int) -> List[str]:
+    """One quoted message as ``[date] author: text`` lines, the messages it quotes in turn first
+        (oldest first, like the room context block). An attachment of the quoted message that is
+        not a quote (an integration's card: ``title``, ``text``) is part of its text.
+    """
+    lines: List[str] = []
+    body = [str(att.get("text") or "").strip()]
+    for nested in att.get("attachments") or []:
+        if not isinstance(nested, dict):
+            continue
+        if is_quote_attachment(nested):
+            if depth < QUOTE_MAX_DEPTH:
+                lines += _quote_lines(nested, tz, depth + 1)
+        else:
+            body += [str(nested.get("title") or "").strip(), str(nested.get("text") or "").strip()]
+    text = _quote_message_body("\n".join(part for part in body if part))
+    if text:
+        author = str(att.get("author_name") or "?")
+        date = format_message_date(att, tz)
+        prefix = f"[{date}] " if date else ""
+        lines.append(f"{prefix}{author}: {text}")
+    return lines
+
+
+def quoted_messages(
+    attachments: Any, *, tz: Optional[tzinfo] = None, max_chars: int = QUOTE_MAX_CHARS
+) -> Optional[QuotedMessage]:
+    """The quoted messages of a message's ``attachments`` as one reply context, or ``None``.
+
+    Several quotes in one message are all kept, in their order; the id and author are the first
+    one's. The date is in zone ``tz`` with an explicit offset (:func:`format_message_date`). Other
+    attachments (files) are not quotes and are left to media.py.
+    """
+    quotes = [att for att in (attachments or []) if is_quote_attachment(att)]
+    lines: List[str] = []
+    for att in quotes:
+        lines += _quote_lines(att, tz, 1)
+    if not lines:
+        return None
+    text = "\n".join(lines)
+    if max_chars > 0 and len(text) > max_chars:
+        text = f"{text[:max_chars].rstrip()} {QUOTE_SHORTENED_MARKER}"
+    first = quotes[0]
+    return QuotedMessage(
+        message_id=quoted_message_id(first.get("message_link")) or str(first.get("message_link")),
+        author_name=str(first.get("author_name") or ""),
+        text=text,
+    )

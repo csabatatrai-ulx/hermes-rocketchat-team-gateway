@@ -36,7 +36,7 @@ Hermes expands `@file:`, `@folder:`, `@git:`, `@url:`, `@diff` and `@staged` in 
 
 Hermes also expands references inside the room context block. A reference hidden in an earlier message, even one from an unverified sender, would be expanded when someone else mentions the bot.
 
-**What the adapter does.** Before a message reaches Hermes, the adapter puts an invisible zero-width space after the `@` of each such reference, in three places: the asker's message, the room context, and the text of an inserted document. Hermes then reads the reference as plain text. What people see in Rocket.Chat does not change. If the bot has a file or web tool, the model can still open the file or page through it, and then your tool list and approvals apply.
+**What the adapter does.** Before a message reaches Hermes, the adapter puts an invisible zero-width space after the `@` of each such reference, in four places: the asker's message, the room context, a quoted message, and the text of an inserted document. Hermes then reads the reference as plain text. What people see in Rocket.Chat does not change. If the bot has a file or web tool, the model can still open the file or page through it, and then your tool list and approvals apply.
 
 Verified live on Hermes 0.23.0: without this, a room member's `@file:` attached the bot's `config.yaml` and listed its `memories/` folder ([evidence](evidence.md#context-references)).
 

@@ -45,12 +45,14 @@ from urllib.parse import urlsplit, urlunsplit
 
 try:  # as part of the plugin package (the normal runtime path)
     from .dedup import _read_json_file, _write_json_file_atomic
+    from .history import is_quote_attachment
     from .inbound import rc_timestamp, rc_timestamp_seconds
     from .media import extract_file_refs, file_refs_payload
     from .reply_reference import ReplyTarget, message_link
     from .user_texts import user_text
 except ImportError:  # unit tests import it as a bare module (see config.py)
     from dedup import _read_json_file, _write_json_file_atomic
+    from history import is_quote_attachment
     from inbound import rc_timestamp, rc_timestamp_seconds
     from media import extract_file_refs, file_refs_payload
     from reply_reference import ReplyTarget, message_link
@@ -111,7 +113,8 @@ def ddp_message_to_webhook_payload(
     ``bot``/``user_id``/``user_name`` (self-filter), ``message_id``,
     ``channel_id``, ``channel_name``, ``text``, ``timestamp`` (age guard),
     ``tmid`` (a thread reply's root: the room context and the reply stay in
-    that thread, like the Outgoing Webhook's ``tmid``), ``message_type`` (the
+    that thread, like the Outgoing Webhook's ``tmid``), ``attachments`` (the quoted
+    messages, see history.quoted_messages), ``message_type`` (the
     message's ``t``: non-empty for a system message, which starts no turn). A DDP message object has no
     readable channel NAME (only ``rid``, the room id) - callers that need
     the display name should resolve it separately (e.g. via a cached
@@ -144,6 +147,9 @@ def ddp_message_to_webhook_payload(
         # empty list): that tells the caller not to turn to ``chat.getMessage`` (webhook
         # mode).
         "files": file_refs_payload(extract_file_refs(post)),
+        # The message's quote attachments (history.quoted_messages): a quoting
+        # message's ``msg`` holds only the link. Always present, like ``files``.
+        "attachments": [att for att in post.get("attachments") or [] if is_quote_attachment(att)],
     }
     return json.dumps(payload).encode("utf-8")
 
